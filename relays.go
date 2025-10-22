@@ -4,6 +4,7 @@ import (
 	"context"
 	"expvar"
 	"net"
+	"net/netip"
 
 	"tailscale.com/metrics"
 	"tailscale.com/tailcfg"
@@ -13,7 +14,10 @@ const tsDBRelayCapability = "tailscale.test/cap/ts-db-relay"
 
 // dbCapability represents the access grants for a specific database type
 type dbCapability struct {
-	Impersonate impersonateSchema `json:"impersonate"`
+	Impersonate     impersonateSchema `json:"impersonate"`
+	Recorders       []string          `json:"recorder,omitempty"`
+	RecorderAddrs   []netip.AddrPort  `json:"recorderAddrs,omitempty"`
+	EnforceRecorder bool              `json:"enforceRecorder,omitempty"`
 }
 
 type impersonateSchema struct {

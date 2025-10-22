@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"strings"
 
 	"github.com/openbao/openbao/sdk/v2/database/dbplugin/v5"
@@ -142,4 +143,37 @@ func (b *base) hasAccess(user, machine, dbType, sessionDB, sessionRole string, c
 
 	b.metrics.errors.Add("not-allowed-to-impersonate", 1)
 	return false, fmt.Errorf("user %q is not allowed to access database %q as role %q", user, sessionDB, sessionRole)
+}
+
+func (b *base) sessionRecording(user, machine, dbType string, capabilities []tailcfg.RawMessage) (failOpen bool, recorderAddresses []netip.AddrPort, _ error) {
+	if capabilities == nil {
+		b.metrics.errors.Add("no-ts-db-relay-capability", 1)
+		return false, nil, fmt.Errorf("user %q on machine %q does not have ts-db-relay capability", user, machine)
+	}
+
+	for _, capability := range capabilities {
+		var grantCap map[string]dbCapability
+		if err := json.Unmarshal([]byte(capability), &grantCap); err != nil {
+			b.metrics.errors.Add("capability-parse-error", 1)
+			return false, nil, fmt.Errorf("failed to parse capability value: %v", err)
+		}
+
+		dbCap, exists := grantCap[dbType]
+		if !exists {
+			continue
+		}
+
+		if len(dbCap.RecorderAddrs) != 0 {
+			// TODO (irbekrm): here or later determine if the
+			// recorders behind those addrs are online - else we
+			// spend 30s trying to reach a recorder whose tailscale
+			// status is offline.
+			recorderAddresses = append(recorderAddresses, dbCap.RecorderAddrs...)
+		}
+		if dbCap.EnforceRecorder {
+			failOpen = false
+		}
+	}
+
+	return
 }

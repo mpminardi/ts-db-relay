@@ -34,7 +34,7 @@ func createAuditFile(user, machine, dbType, dbHost, database, dbUser string) (*o
 }
 
 // flushAuditBuffer writes the accumulated audit buffer to file as a single entry
-func flushAuditBuffer(auditFile *os.File, buffer *bytes.Buffer, startTime time.Time) {
+func flushAuditBuffer(client *Client, buffer *bytes.Buffer, startTime time.Time) {
 	if buffer.Len() == 0 {
 		return
 	}
@@ -43,7 +43,7 @@ func flushAuditBuffer(auditFile *os.File, buffer *bytes.Buffer, startTime time.T
 	queryText := extractQueryText(data)
 
 	if queryText != "" {
-		fmt.Fprintf(auditFile, "[%s]: %s\n", startTime.Format("15:04:05.000"), queryText)
+		client.WriteOutput(data)
 	}
 
 	buffer.Reset()

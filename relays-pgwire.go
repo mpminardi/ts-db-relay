@@ -24,6 +24,8 @@ import (
 	"github.com/openbao/openbao/sdk/v2/database/dbplugin/v5"
 	"tailscale.com/client/local"
 	"tailscale.com/metrics"
+	"tailscale.com/sessionrecording"
+	"tailscale.com/tstime"
 )
 
 var (
@@ -203,13 +205,25 @@ func (r *pgWireRelay) serve(tsConn net.Conn) error {
 		return err
 	}
 
+<<<<<<< Updated upstream
 	// Create audit file for this session
 	auditFile, err := createAuditFile(user, machine, string(r.dbType), r.dbHost, r.sessionDatabase, r.sessionRole)
+=======
+	failOpen, addrs, err := r.base.sessionRecording(user, machine, string(r.dbType), capabilities)
+>>>>>>> Stashed changes
 	if err != nil {
-		r.base.metrics.errors.Add("audit-file-create-failed", 1)
-		return fmt.Errorf("failed to create audit file: %v", err)
+		return fmt.Errorf("session recording failed: %v", err)
 	}
-	defer auditFile.Close()
+	if len(addrs) == 0 && !failOpen {
+		return fmt.Errorf("session recording failed: no addresses found")
+	}
+
+	// TODO
+	dialer := new(net.Dialer)
+	wc, _, errChan, err := sessionrecording.ConnectToRecorder(ctx, addrs, dialer.DialContext)
+
+	cl := tstime.DefaultClock{}
+	rec := NewRecorder(wc, cl, cl.Now(), failOpen)
 
 	// Impersonation all set, just relay the traffic as long as the connection is alive
 	r.base.metrics.startedSessions.Add(1)
@@ -219,7 +233,7 @@ func (r *pgWireRelay) serve(tsConn net.Conn) error {
 	entryFinished := make(chan struct{}, 10)
 	errc := make(chan error, 1)
 	go func() {
-		_, err := auditCopy(auditFile, dbClient, clientConn, entryFinished)
+		_, err := auditCopy(rec, dbClient, clientConn, entryFinished)
 		errc <- err
 	}()
 	go func() {
@@ -229,6 +243,24 @@ func (r *pgWireRelay) serve(tsConn net.Conn) error {
 	if err := <-errc; err != nil {
 		return fmt.Errorf("session terminated with error: %v", err)
 	}
+	go func() {
+		defer cancel()
+		var err error
+		select {
+		case <-ctx.Done():
+			return
+		case err = <-errChan:
+		}
+		if err == nil {
+			return
+		}
+		msg := fmt.Sprintf("connection to the session recorder errored: %v;", err)
+		if failOpen {
+			msg += msg + "; failure mode is 'fail open'; continuing session without recording."
+			return
+		}
+		msg += "; failure mode set to 'fail closed'; closing connection"
+	}()
 	return nil
 }
 
@@ -607,7 +639,7 @@ func md5Response(password, role string, salt [4]byte) string {
 	return "md5" + hex.EncodeToString(h2[:])
 }
 
-func auditCopy(auditFile *os.File, dst io.Writer, src io.Reader, entryFinished <-chan struct{}) (int64, error) {
+func auditCopy(client *Client, dst io.Writer, src io.Reader, entryFinished <-chan struct{}) (int64, error) {
 	var written int64
 	var auditBuffer bytes.Buffer
 	readBuf := make([]byte, 32*1024)
@@ -636,7 +668,7 @@ func auditCopy(auditFile *os.File, dst io.Writer, src io.Reader, entryFinished <
 		case <-entryFinished:
 			// Flush accumulated buffer when entry is complete
 			if auditBuffer.Len() > 0 {
-				flushAuditBuffer(auditFile, &auditBuffer, queryStartTime)
+				flushAuditBuffer(client, &auditBuffer, queryStartTime)
 				queryStartTime = time.Now() // Reset timer for next entry
 			}
 
@@ -664,7 +696,7 @@ func auditCopy(auditFile *os.File, dst io.Writer, src io.Reader, entryFinished <
 			if result.err != nil {
 				// Flush any remaining buffer before exiting
 				if auditBuffer.Len() > 0 {
-					flushAuditBuffer(auditFile, &auditBuffer, queryStartTime)
+					flushAuditBuffer(client, &auditBuffer, queryStartTime)
 				}
 				if result.err != io.EOF {
 					return written, result.err
